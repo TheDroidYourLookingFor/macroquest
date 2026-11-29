@@ -80,7 +80,10 @@ static SClassInfo s_classInfo[] =
 
 const char* GetClassShortName(const DWORD player_class)
 {
-	return s_classInfo[player_class].UCShortName;
+	if (player_class < std::size(s_classInfo))
+		return s_classInfo[player_class].UCShortName;
+
+	return "";
 }
 
 void Post(uint32_t pid, const proto::login::MessageId& messageId, const std::string& data)
@@ -275,12 +278,16 @@ static void ReceivedMessageHandler(mq::postoffice::MessagePtr message)
 				proto::login::CharacterInfoMissive charinfo;
 				charinfo.ParseFromString(login_message.payload());
 
-				ProfileRecord profile;
-				profile.serverName = charinfo.server();
-				profile.characterName = charinfo.character();
-				profile.characterClass = GetClassShortName(charinfo.class_());
-				profile.characterLevel = static_cast<int>(charinfo.level());
-				login::db::CreatePersona(profile);
+				const char* classShortName = GetClassShortName(charinfo.class_());
+				if (classShortName[0] != '\0' && !charinfo.server().empty() && !charinfo.character().empty())
+				{
+					ProfileRecord profile;
+					profile.serverName = charinfo.server();
+					profile.characterName = charinfo.character();
+					profile.characterClass = classShortName;
+					profile.characterLevel = static_cast<int>(charinfo.level());
+					login::db::CreatePersona(profile);
+				}
 			}
 
 			break;

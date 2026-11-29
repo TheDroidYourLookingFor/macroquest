@@ -586,6 +586,102 @@ public:
 	}
 };
 
+static std::string_view StripCharacterSelectSuffix(std::string_view text)
+{
+	while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+		text.remove_prefix(1);
+	while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+		text.remove_suffix(1);
+
+	// Custom clients like RatQuest format Character_List entries as "Name (51)" or "Name(51)"
+	if (!text.empty() && text.back() == ')')
+	{
+		size_t openParen = text.rfind('(');
+		if (openParen != std::string_view::npos && openParen > 0)
+		{
+			std::string_view inside = text.substr(openParen + 1, text.size() - openParen - 2);
+			bool allDigits = !inside.empty();
+			for (char ch : inside)
+			{
+				if (ch < '0' || ch > '9')
+				{
+					allDigits = false;
+					break;
+				}
+			}
+
+			if (allDigits)
+			{
+				text = text.substr(0, openParen);
+				while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+					text.remove_suffix(1);
+			}
+		}
+	}
+
+	return text;
+}
+
+static bool DoesCharacterListRowMatch(CListWnd* pCharList, int row, std::string_view expectedName, std::string* matchedDisplay = nullptr)
+{
+	if (!pCharList || row < 0 || expectedName.empty())
+		return false;
+
+	auto itemsArray = GetItemsArray(pCharList);
+	if (!itemsArray || row >= itemsArray->Count)
+		return false;
+
+	int colCount = pCharList->GetColumnCount();
+	if (colCount <= 0)
+		colCount = 5;
+
+	for (int col = 0; col < colCount; ++col)
+	{
+		CXStr cell = GetListItemText(pCharList, row, col);
+		std::string_view raw = cell;
+		if (raw.empty())
+			continue;
+
+		std::string_view cleaned = StripCharacterSelectSuffix(raw);
+		if (ci_equals(expectedName, raw) || ci_equals(expectedName, cleaned))
+		{
+			if (matchedDisplay)
+				*matchedDisplay = std::string(cleaned.empty() ? expectedName : cleaned);
+			return true;
+		}
+	}
+
+	if (pEverQuest && row < pEverQuest->charSelectPlayerArray.GetCount())
+	{
+		if (ci_equals(expectedName, pEverQuest->charSelectPlayerArray[row].Name))
+		{
+			if (matchedDisplay)
+				*matchedDisplay = pEverQuest->charSelectPlayerArray[row].Name;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static int FindCharacterListRow(CListWnd* pCharList, std::string_view expectedName, std::string* matchedDisplay = nullptr)
+{
+	if (!pCharList || expectedName.empty())
+		return -1;
+
+	auto itemsArray = GetItemsArray(pCharList);
+	if (!itemsArray)
+		return -1;
+
+	for (int i = 0; i < itemsArray->Count; ++i)
+	{
+		if (DoesCharacterListRowMatch(pCharList, i, expectedName, matchedDisplay))
+			return i;
+	}
+
+	return -1;
+}
+
 class CharacterSelect : public Login
 {
 public:
@@ -628,22 +724,12 @@ public:
 			else
 			{
 				// no selection has been made yet, so make the selection and enter world
-				auto index = [&pCharList]()
-				{
-					auto itemsArray = GetItemsArray(pCharList);
-
-					for (int i = 0; i < itemsArray->Count; ++i)
-					{
-						if (m_record && ci_equals(m_record->characterName, GetListItemText(pCharList, i, 2)))
-							return i;
-					}
-
-					return -1;
-				}();
+				std::string displayName;
+				int index = m_record ? FindCharacterListRow(pCharList, m_record->characterName, &displayName) : -1;
 
 				if (index < 0)
 				{
-					WriteChatf("\ag[AutoLogin]\ax No character named \"%s\" found! Stopping...", m_record->characterName.c_str());
+					WriteChatf("\ag[AutoLogin]\ax No character named \"%s\" found! Stopping...", m_record ? m_record->characterName.c_str() : "");
 
 					dispatch(StopLogin());
 					transit<Wait>();
@@ -653,8 +739,11 @@ public:
 					if (pCharacterListWnd != nullptr)
 						pCharacterListWnd->SelectCharacter(index);
 
+					if (displayName.empty() && m_record)
+						displayName = m_record->characterName;
+
 					m_delayTime = MQGetTickCount64() + m_settings.CharSelectDelay * 1000;
-					WriteChatf(fmt::format("\ag[AutoLogin]\ax Selecting \ag{}\ax in {} seconds. Press the \ayEND\ax key to pause.", pCharList->GetItemText(index, 2), m_settings.CharSelectDelay).c_str());
+					WriteChatf(fmt::format("\ag[AutoLogin]\ax Selecting \ag{}\ax in {} seconds. Press the \ayEND\ax key to pause.", displayName, m_settings.CharSelectDelay).c_str());
 					transit<CharacterSelectWait>();
 				}
 			}
@@ -694,14 +783,25 @@ public:
 			case LoginState::CharacterSelect:
 				if (auto pCharList = GetChildWindow<CListWnd>(m_currentWindow, "Character_List"))
 				{
-					if (m_record && ci_equals(m_record->characterName, GetListItemText(pCharList, GetListCurSel(pCharList), 2)))
+					if (m_record)
 					{
-						// we've waited our 3 seconds, so enter world
-						if (pCharacterListWnd != nullptr)
-							pCharacterListWnd->EnterWorld();
+						int curSel = GetListCurSel(pCharList);
+						if (!DoesCharacterListRowMatch(pCharList, curSel, m_record->characterName))
+						{
+							curSel = FindCharacterListRow(pCharList, m_record->characterName);
+							if (curSel >= 0 && pCharacterListWnd != nullptr)
+								pCharacterListWnd->SelectCharacter(curSel);
+						}
 
-						if (m_settings.EndAfterSelect)
-							dispatch(StopLogin());
+						if (curSel >= 0 && DoesCharacterListRowMatch(pCharList, curSel, m_record->characterName))
+						{
+							// we've waited our 3 seconds, so enter world
+							if (pCharacterListWnd != nullptr)
+								pCharacterListWnd->EnterWorld();
+
+							if (m_settings.EndAfterSelect)
+								dispatch(StopLogin());
+						}
 					}
 				}
 

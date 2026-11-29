@@ -419,6 +419,22 @@ bool MapSelectTarget()
 	return IsOptionEnabled(MapFilter::TargetPath);
 }
 
+bool MapNavigateClickedSpawn()
+{
+	constexpr uint32_t ctrl = 2;
+	if (!pLocalPlayer || pWndMgr->GetKeyboardFlags() != ctrl
+		|| _stricmp(MapLeftClickString[ctrl], "/nav locxy %x %y") != 0)
+		return false;
+
+	MapObject* object = GetCurrentMapObject();
+	SPAWNINFO* spawn = object ? object->GetSpawn() : nullptr;
+	if (!spawn || !spawn->SpawnID)
+		return false;
+
+	DoCommand(pLocalPlayer, fmt::format("/nav id {}", spawn->SpawnID).c_str());
+	return true;
+}
+
 void MapClickLocation(float world_point_y, float world_point_x, const std::vector<float>& z_hits)
 {
 	if (!pLocalPlayer) return;

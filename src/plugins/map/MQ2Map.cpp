@@ -195,6 +195,9 @@ public:
 
 	virtual int HandleLButtonDown(const CXPoint& pos, uint32_t flags) override
 	{
+		if (MapNavigateClickedSpawn())
+			return 0;
+
 		CVector3 points = { (float)pos.x, (float)pos.y, 0.f };
 		GetWorldCoordinates(points); // this writes the world X & Y coords into points
 

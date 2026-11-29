@@ -24,7 +24,9 @@
 #include "imgui/imgui_internal.h"
 #include "imgui/ImGuiUtils.h"
 
+#include <algorithm>
 #include <map>
+#include <sstream>
 #include <TlHelp32.h>
 #pragma comment(lib, "Crypt32.lib")
 
@@ -57,6 +59,11 @@ public:
 		CustomCharacterIni,
 	};
 
+	enum class LoginProfileMethods
+	{
+		ReRun,
+	};
+
 	LoginProfileType() : MQ2Type("LoginProfile")
 	{
 		ScopedTypeMember(LoginProfileMembers, HotKey);
@@ -67,16 +74,31 @@ public:
 		ScopedTypeMember(LoginProfileMembers, Class);
 		ScopedTypeMember(LoginProfileMembers, Level);
 		ScopedTypeMember(LoginProfileMembers, CustomCharacterIni);
+		ScopedTypeMethod(LoginProfileMethods, ReRun);
 	}
 
 	virtual bool GetMember(MQVarPtr VarPtr, const char* Member, char* Index, MQTypeVar& Dest) override
 	{
-		MQTypeMember* pMember = FindMember(Member);
-		if (!pMember)
-			return false;
-
 		std::shared_ptr<ProfileRecord> record = Login::get_current_record();
 		if (!record)
+			return false;
+
+		MQTypeMember* pMethod = LoginProfileType::FindMethod(Member);
+		if (pMethod)
+		{
+			switch (static_cast<LoginProfileMethods>(pMethod->ID))
+			{
+			case LoginProfileMethods::ReRun:
+				Login::dispatch(SetLoginProfile(*record));
+				return true;
+			default:
+				break;
+			}
+			return false;
+		}
+
+		MQTypeMember* pMember = FindMember(Member);
+		if (!pMember)
 			return false;
 
 		switch (static_cast<LoginProfileMembers>(pMember->ID))
@@ -1132,14 +1154,96 @@ int GetListCurSel(CListWnd* pWnd)
 // save off class and level so we know when to push updates
 int s_lastCharacterLevel = -1;
 int s_lastCharacterClass = -1;
+std::string s_lastClassLabel;
+int s_lastClassLabelLevel = -1;
+
+// Multiclass servers (RatQuest) list every class in the inventory window, e.g. "PAL / MNK\nROG / SHM".
+// Returns "PAL/MNK/ROG/SHM", or an empty string unless the label is two or more valid classes.
+static std::string ReadMultiClassLabel()
+{
+	CXWnd* pInventory = FindMQ2Window("InventoryWindow");
+	CXWnd* pLabel = pInventory ? pInventory->GetChildItem("IW_Class") : nullptr;
+	if (!pLabel)
+		return {};
+
+	std::string text(pLabel->GetWindowText().c_str());
+	if (text.find('/') == std::string::npos)
+		return {};
+
+	std::replace_if(text.begin(), text.end(),
+		[](char c) { return !isalpha(static_cast<unsigned char>(c)); }, ' ');
+
+	std::istringstream stream(text);
+	std::string token, result;
+	int count = 0;
+	while (stream >> token)
+	{
+		to_upper(token);
+
+		bool valid = false;
+		for (int i = 1; i <= MAX_PLAYER_CLASSES && !valid; ++i)
+			valid = ci_equals(ClassInfo[i].UCShortName, token);
+		if (!valid)
+			return {};
+
+		if (!result.empty())
+			result += '/';
+		result += token;
+		++count;
+	}
+
+	return count > 1 ? result : std::string();
+}
+
+static void UpdateMultiClassPersona()
+{
+	static std::chrono::steady_clock::time_point s_nextCheck;
+	const auto now = std::chrono::steady_clock::now();
+	if (now < s_nextCheck)
+		return;
+	s_nextCheck = now + std::chrono::seconds(2);
+
+	if (GetServerShortName()[0] == '\0' || pLocalPlayer->DisplayedName[0] == '\0')
+		return;
+
+	const std::string label = ReadMultiClassLabel();
+	if (label.empty() || (label == s_lastClassLabel && pLocalPlayer->Level == s_lastClassLabelLevel))
+		return;
+
+	ProfileRecord profile;
+	profile.serverName = GetServerShortName();
+	profile.characterName = pLocalPlayer->DisplayedName;
+	profile.characterClass = label;
+	profile.characterLevel = pLocalPlayer->Level;
+	login::db::CreatePersona(profile);
+
+	s_lastClassLabel = label;
+	s_lastClassLabelLevel = pLocalPlayer->Level;
+}
 
 PLUGIN_API void OnPulse()
 {
-	if (pLocalPlayer && (pLocalPlayer->GetClass() != s_lastCharacterClass || pLocalPlayer->Level != s_lastCharacterLevel))
+	if (GetGameState() == GAMESTATE_INGAME && pLocalPlayer)
 	{
-		s_lastCharacterClass = pLocalPlayer->GetClass();
-		s_lastCharacterLevel = pLocalPlayer->Level;
-		NotifyCharacterUpdate(s_lastCharacterClass, s_lastCharacterLevel, GetServerShortName(), pLocalPlayer->DisplayedName);
+		if (pLocalPlayer->GetClass() != s_lastCharacterClass || pLocalPlayer->Level != s_lastCharacterLevel)
+		{
+			s_lastCharacterClass = pLocalPlayer->GetClass();
+			s_lastCharacterLevel = pLocalPlayer->Level;
+			if (s_lastCharacterClass > 0 && s_lastCharacterClass <= MAX_PLAYER_CLASSES
+				&& GetServerShortName()[0] != '\0' && pLocalPlayer->DisplayedName[0] != '\0')
+			{
+				NotifyCharacterUpdate(s_lastCharacterClass, s_lastCharacterLevel, GetServerShortName(), pLocalPlayer->DisplayedName);
+			}
+		}
+
+		UpdateMultiClassPersona();
+	}
+	else
+	{
+		s_lastCharacterLevel = -1;
+		s_lastCharacterClass = -1;
+		s_lastClassLabel.clear();
+		s_lastClassLabelLevel = -1;
 	}
 
 	if (gbInForeground && GetAsyncKeyState(VK_HOME) & 1)

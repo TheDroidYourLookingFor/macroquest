@@ -1339,6 +1339,44 @@ void login::db::DeleteCharacter(std::string_view server, std::string_view name)
 // personas
 void login::db::CreatePersona(const ProfileRecord& profile)
 {
+	// A class containing '/' is a multiclass label (e.g. PAL/MNK/ROG/SHM). It replaces every other
+	// persona. UNKNOWN is a placeholder until that label is read. Single-class reports for that character only refresh the label's level, since
+	// multiclass servers report one class at a time.
+	const bool isMultiClass = profile.characterClass.find('/') != std::string::npos;
+	if (isMultiClass)
+	{
+		WithDb::Query<void>(SQLITE_OPEN_READWRITE,
+			R"(
+				DELETE FROM personas
+				WHERE class != UPPER(?)
+					AND character_id = (SELECT id FROM characters WHERE server = LOWER(?) AND character = LOWER(?)))",
+			[&profile](sqlite3_stmt* stmt, sqlite3* db)
+			{
+				BindText(stmt, 1, profile.characterClass);
+				BindText(stmt, 2, profile.serverName);
+				BindText(stmt, 3, profile.characterName);
+
+				sqlite3_step(stmt);
+			});
+	}
+
+	const bool hasMultiClass = !isMultiClass && WithDb::Query<bool>(SQLITE_OPEN_READWRITE,
+		R"(
+			UPDATE personas SET level = ?, last_seen = datetime()
+			WHERE (class LIKE '%/%' OR class = 'UNKNOWN')
+				AND character_id = (SELECT id FROM characters WHERE server = LOWER(?) AND character = LOWER(?)))",
+		[&profile](sqlite3_stmt* stmt, sqlite3* db)
+		{
+			sqlite3_bind_int(stmt, 1, profile.characterLevel);
+			BindText(stmt, 2, profile.serverName);
+			BindText(stmt, 3, profile.characterName);
+
+			return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
+		});
+
+	if (hasMultiClass)
+		return;
+
 	WithDb::Query<void>(SQLITE_OPEN_READWRITE,
 		R"(
 			INSERT INTO personas (character_id, class, level, last_seen)

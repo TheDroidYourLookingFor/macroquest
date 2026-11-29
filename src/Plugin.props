@@ -23,6 +23,8 @@
     <!-- Shared compiler settings -->
     <ClCompile>
       <!-- <PreprocessorDefinitions>FMT_HEADER_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions> -->
+      <!-- Allow legacy plugins to pass string literals as char* -->
+      <AdditionalOptions>/Zc:strictStrings- %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
 
     <!-- Debug only linker settings -->

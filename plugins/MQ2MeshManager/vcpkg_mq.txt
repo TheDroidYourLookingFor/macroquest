@@ -1,0 +1,4 @@
+cryptopp
+curl
+nlohmann-json
+zlib

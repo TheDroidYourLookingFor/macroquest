@@ -1604,6 +1604,12 @@ public:
 	DETOUR_TRAMPOLINE_DEF(void, UpdateStrings_Trampoline, ())
 	void UpdateStrings_Detour()
 	{
+		if (!pItem)
+		{
+			s_itemDisplayExtraInfo.erase(this);
+			return;
+		}
+
 		if (s_inSetItem)
 		{
 			s_needUpdateLastWindowIndex = true;
@@ -1671,7 +1677,10 @@ private:
 			return;
 
 		// Reset strings back to the way they were before.
-		UpdateStrings_Trampoline();
+		if (IsVisible() && pItem)
+		{
+			UpdateStrings_Trampoline();
+		}
 	}
 };
 
@@ -1953,9 +1962,13 @@ PLUGIN_API void InitializePlugin()
 	s_refreshSpellDisplay = true;
 }
 
+PLUGIN_API void OnCleanUI();
+
 // Called once, when the plugin is to shutdown
 PLUGIN_API void ShutdownPlugin()
 {
+	OnCleanUI();
+
 	// Remove commands, macro parameters, hooks, etc.
 	RemoveDetour(CItemDisplayWnd__UpdateStrings);
 	RemoveDetour(CItemDisplayWnd__SetItem);
@@ -1992,7 +2005,7 @@ PLUGIN_API void OnCleanUI()
 		for (int i = 0; i < pSpellDisplayManager->GetCount(); ++i)
 		{
 			SpellDisplayHook* pWindow = (SpellDisplayHook*)pSpellDisplayManager->GetWindow(i);
-			if (pWindow && pWindow->IsVisible())
+			if (pWindow && pWindow->IsVisible() && pWindow->SpellID > 0)
 			{
 				pWindow->UpdateStrings_Trampoline();
 			}

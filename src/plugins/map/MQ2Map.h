@@ -168,6 +168,7 @@ void MapLocSyntaxOutput();
 void MapRemoveLocation(const char* szLine);
 
 bool MapSelectTarget();
+bool MapNavigateClickedSpawn();
 void MapClickLocation(float x, float y, const std::vector<float>& z_hits);
 
 int MakeTime();
