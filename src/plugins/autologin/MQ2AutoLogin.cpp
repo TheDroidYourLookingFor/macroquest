@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  */
 
-// For list of changes, see CHANGELOG.md
+ // For list of changes, see CHANGELOG.md
 
 #include <mq/Plugin.h>
 
@@ -24,9 +24,7 @@
 #include "imgui/imgui_internal.h"
 #include "imgui/ImGuiUtils.h"
 
-#include <algorithm>
 #include <map>
-#include <sstream>
 #include <TlHelp32.h>
 #pragma comment(lib, "Crypt32.lib")
 
@@ -88,15 +86,12 @@ public:
 		{
 			switch (static_cast<LoginProfileMethods>(pMethod->ID))
 			{
-			case LoginProfileMethods::ReRun:
-				Login::dispatch(SetLoginProfile(*record));
-				return true;
-			default:
-				break;
+				case LoginProfileMethods::ReRun:Login::dispatch(SetLoginProfile(*record));
+					return true;
+				default: break;
 			}
 			return false;
 		}
-
 		MQTypeMember* pMember = FindMember(Member);
 		if (!pMember)
 			return false;
@@ -226,6 +221,12 @@ bool MQ2AutoLoginType::dataAutoLogin(const char* szName, MQTypeVar& Ret)
 	return true;
 }
 
+template <typename T>
+static void Post(const proto::login::MessageId& messageId, const T& data)
+{
+	Post(messageId, data.SerializeAsString());
+}
+
 static void Post(const proto::login::MessageId& messageId, const std::string& data)
 {
 	proto::login::LoginMessage message;
@@ -238,12 +239,6 @@ static void Post(const proto::login::MessageId& messageId, const std::string& da
 	address.AbsoluteMailbox = true;
 
 	s_autologinDropbox.Post(address, message);
-}
-
-template <typename T>
-static void Post(const proto::login::MessageId& messageId, const T& data)
-{
-	Post(messageId, data.SerializeAsString());
 }
 
 void NotifyCharacterLoad(const std::shared_ptr<ProfileRecord>& ptr)
@@ -563,12 +558,11 @@ void Cmd_Loginchar(SPAWNINFO* pChar, char* szLine)
 	}
 	else if (!record.serverName.empty() && !record.characterName.empty())
 	{
-		login::db::ReadAccount(record);
+		login::db::ReadFullProfile(record);
 
-		if (!record.accountName.empty() && !record.accountPassword.empty())
-			LoginCharacter(
-				record.accountName.c_str(),
-				record.accountPassword.c_str(),
+		if (!record.profileName.empty())
+			LoginProfile(
+				record.profileName.c_str(),
 				record.serverName.c_str(),
 				record.characterName.c_str());
 		else
@@ -702,7 +696,7 @@ class LoginServer_Hook
 {
 public:
 	DETOUR_TRAMPOLINE_DEF(unsigned int, JoinServer_Trampoline, (int, void*, int))
-	unsigned int JoinServer_Detour(int serverID, void* userdata, int timeoutseconds)
+		unsigned int JoinServer_Detour(int serverID, void* userdata, int timeoutseconds)
 	{
 		// if someone uses the everquest patcher instead of launching with the patchme option,
 		// Account isn't correct and Password is empty, so make sure to test for an empty
@@ -823,7 +817,7 @@ PLUGIN_API void SetGameState(int GameState)
 		Login::m_currentLogin.reset();
 	}
 
-	if (GameState == GAMESTATE_INGAME )
+	if (GameState == GAMESTATE_INGAME)
 	{
 		if (const std::shared_ptr<ProfileRecord>& currentRecord = Login::get_current_record())
 		{
@@ -942,13 +936,13 @@ PLUGIN_API void InitializePlugin()
 	if (const auto custom_client_ini = login::db::ReadSetting("custom_client_ini");
 		custom_client_ini && GetBoolFromString(*custom_client_ini, false))
 	{
-		uintptr_t pfnGetPrivateProfileIntA = (uintptr_t)&::GetPrivateProfileIntA;
+		uintptr_t pfnGetPrivateProfileIntA = (uintptr_t) & ::GetPrivateProfileIntA;
 		EzDetour(pfnGetPrivateProfileIntA, GetPrivateProfileIntA_Detour, GetPrivateProfileIntA_Tramp);
 
-		uintptr_t pfnGetPrivateProfileStringA = (uintptr_t)&::GetPrivateProfileStringA;
+		uintptr_t pfnGetPrivateProfileStringA = (uintptr_t) & ::GetPrivateProfileStringA;
 		EzDetour(pfnGetPrivateProfileStringA, GetPrivateProfileStringA_Detour, GetPrivateProfileStringA_Trampoline);
 
-		uintptr_t pfnWritePrivateProfileStringA = (uintptr_t)&::WritePrivateProfileStringA;
+		uintptr_t pfnWritePrivateProfileStringA = (uintptr_t) & ::WritePrivateProfileStringA;
 		EzDetour(pfnWritePrivateProfileStringA, WritePrivateProfileStringA_Detour, WritePrivateProfileStringA_Trampoline);
 	}
 
@@ -1114,31 +1108,6 @@ CXStr GetListItemText(CListWnd* pWnd, int row, int col)
 	return pWnd->GetItemText(row, col);
 }
 
-bool IsListItemEnabled(CListWnd* pWnd, int row, int col)
-{
-	if (!pWnd) return false;
-
-#if HAS_GAMEFACE_UI
-	if (GetGameState() == GAMESTATE_PRECHARSELECT)
-	{
-		auto pListWnd = reinterpret_cast<eqlib::eqmain::CListWnd*>(pWnd);
-
-		if (row >= 0 && row < pListWnd->ItemsArray.GetCount())
-		{
-			return pListWnd->ItemsArray[row].bEnabled;
-		}
-
-		return false;
-	}
-#endif // HAS_GAMEFACE_UI
-
-	if (row >= 0 && row < pWnd->ItemsArray.GetCount())
-	{
-		return pWnd->ItemsArray[row].bEnabled;
-	}
-	return false;
-}
-
 int GetListCurSel(CListWnd* pWnd)
 {
 #if HAS_GAMEFACE_UI
@@ -1154,96 +1123,14 @@ int GetListCurSel(CListWnd* pWnd)
 // save off class and level so we know when to push updates
 int s_lastCharacterLevel = -1;
 int s_lastCharacterClass = -1;
-std::string s_lastClassLabel;
-int s_lastClassLabelLevel = -1;
-
-// Multiclass servers (RatQuest) list every class in the inventory window, e.g. "PAL / MNK\nROG / SHM".
-// Returns "PAL/MNK/ROG/SHM", or an empty string unless the label is two or more valid classes.
-static std::string ReadMultiClassLabel()
-{
-	CXWnd* pInventory = FindMQ2Window("InventoryWindow");
-	CXWnd* pLabel = pInventory ? pInventory->GetChildItem("IW_Class") : nullptr;
-	if (!pLabel)
-		return {};
-
-	std::string text(pLabel->GetWindowText().c_str());
-	if (text.find('/') == std::string::npos)
-		return {};
-
-	std::replace_if(text.begin(), text.end(),
-		[](char c) { return !isalpha(static_cast<unsigned char>(c)); }, ' ');
-
-	std::istringstream stream(text);
-	std::string token, result;
-	int count = 0;
-	while (stream >> token)
-	{
-		to_upper(token);
-
-		bool valid = false;
-		for (int i = 1; i <= MAX_PLAYER_CLASSES && !valid; ++i)
-			valid = ci_equals(ClassInfo[i].UCShortName, token);
-		if (!valid)
-			return {};
-
-		if (!result.empty())
-			result += '/';
-		result += token;
-		++count;
-	}
-
-	return count > 1 ? result : std::string();
-}
-
-static void UpdateMultiClassPersona()
-{
-	static std::chrono::steady_clock::time_point s_nextCheck;
-	const auto now = std::chrono::steady_clock::now();
-	if (now < s_nextCheck)
-		return;
-	s_nextCheck = now + std::chrono::seconds(2);
-
-	if (GetServerShortName()[0] == '\0' || pLocalPlayer->DisplayedName[0] == '\0')
-		return;
-
-	const std::string label = ReadMultiClassLabel();
-	if (label.empty() || (label == s_lastClassLabel && pLocalPlayer->Level == s_lastClassLabelLevel))
-		return;
-
-	ProfileRecord profile;
-	profile.serverName = GetServerShortName();
-	profile.characterName = pLocalPlayer->DisplayedName;
-	profile.characterClass = label;
-	profile.characterLevel = pLocalPlayer->Level;
-	login::db::CreatePersona(profile);
-
-	s_lastClassLabel = label;
-	s_lastClassLabelLevel = pLocalPlayer->Level;
-}
 
 PLUGIN_API void OnPulse()
 {
-	if (GetGameState() == GAMESTATE_INGAME && pLocalPlayer)
+	if (pLocalPlayer && (pLocalPlayer->GetClass() != s_lastCharacterClass || pLocalPlayer->Level != s_lastCharacterLevel))
 	{
-		if (pLocalPlayer->GetClass() != s_lastCharacterClass || pLocalPlayer->Level != s_lastCharacterLevel)
-		{
-			s_lastCharacterClass = pLocalPlayer->GetClass();
-			s_lastCharacterLevel = pLocalPlayer->Level;
-			if (s_lastCharacterClass > 0 && s_lastCharacterClass <= MAX_PLAYER_CLASSES
-				&& GetServerShortName()[0] != '\0' && pLocalPlayer->DisplayedName[0] != '\0')
-			{
-				NotifyCharacterUpdate(s_lastCharacterClass, s_lastCharacterLevel, GetServerShortName(), pLocalPlayer->DisplayedName);
-			}
-		}
-
-		UpdateMultiClassPersona();
-	}
-	else
-	{
-		s_lastCharacterLevel = -1;
-		s_lastCharacterClass = -1;
-		s_lastClassLabel.clear();
-		s_lastClassLabelLevel = -1;
+		s_lastCharacterClass = pLocalPlayer->GetClass();
+		s_lastCharacterLevel = pLocalPlayer->Level;
+		NotifyCharacterUpdate(s_lastCharacterClass, s_lastCharacterLevel, GetServerShortName(), pLocalPlayer->DisplayedName);
 	}
 
 	if (gbInForeground && GetAsyncKeyState(VK_HOME) & 1)
@@ -1271,10 +1158,10 @@ PLUGIN_API void OnPulse()
 					{ "Do you accept these rules?",
 					  "CD_Yes_Button", },
 
-					// It took %1 seconds to load your characters, it is possible one or more failed to load.
-					// Please contact Customer Service if one of your characters is missing.
-					{ "Please contact Customer Service if one of your characters is missing.",
-					  "CD_OK_Button", },
+					  // It took %1 seconds to load your characters, it is possible one or more failed to load.
+					  // Please contact Customer Service if one of your characters is missing.
+					  { "Please contact Customer Service if one of your characters is missing.",
+						"CD_OK_Button", },
 				};
 
 				CXStr messageText = GetSTMLText(pStmlWnd);
@@ -1350,7 +1237,7 @@ static bool s_showServerList = false;
 
 static bool InputInt(const char* label, int* v, int step = 1, int step_fast = 10, ImGuiInputTextFlags flags = 0)
 {
-	return ImGui::InputScalar(label, ImGuiDataType_U32, (void*)v, (void*)(step>0 ? &step : NULL), (void*)(step_fast>0 ? &step_fast : NULL), "%d", flags);
+	return ImGui::InputScalar(label, ImGuiDataType_U32, (void*)v, (void*)(step > 0 ? &step : NULL), (void*)(step_fast > 0 ? &step_fast : NULL), "%d", flags);
 }
 
 static void DisplayProfileInfo(const std::shared_ptr<ProfileRecord>& profile, bool allowClear)
@@ -1510,7 +1397,7 @@ static void ShowAutoLoginOverlay(bool* p_open)
 
 	ImGui::SetNextWindowSizeConstraints(ImVec2(250, 0), ImVec2(FLT_MAX, FLT_MAX));
 	ImGui::SetNextWindowBgAlpha(gameState == GAMESTATE_CHARSELECT || gameState == GAMESTATE_INGAME ? .85f : .35f); // Transparent background
-	if (ImGui::Begin("AutoLogin Status", p_open, (corner != -1 ? ImGuiWindowFlags_NoMove : 0) | ImGuiWindowFlags_NoBringToFrontOnFocus  | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav))
+	if (ImGui::Begin("AutoLogin Status", p_open, (corner != -1 ? ImGuiWindowFlags_NoMove : 0) | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav))
 	{
 		ImGui::PushFont(imgui::LargeTextFont);
 		ImGui::TextColored(ImColor(52, 152, 219), "AutoLogin Status");
@@ -1643,17 +1530,17 @@ static void ShowAutoLoginOverlay(bool* p_open)
 			ImGui::Text("Last State:"); ImGui::SameLine();
 			switch (Login::last_state())
 			{
-				case LoginState::SplashScreen: ImGui::Text("SplashScreen"); break;
-				case LoginState::Connect: ImGui::Text("Connect"); break;
-				case LoginState::ConnectConfirm: ImGui::Text("ConnectConfirm"); break;
-				case LoginState::ServerSelect: ImGui::Text("ServerSelect"); break;
-				case LoginState::ServerSelectConfirm: ImGui::Text("ServerSelectConfirm"); break;
-				case LoginState::ServerSelectKick: ImGui::Text("ServerSelectKick"); break;
-				case LoginState::ServerSelectDown: ImGui::Text("ServerSelectDown"); break;
-				case LoginState::CharacterSelect: ImGui::Text("CharacterSelect"); break;
-				case LoginState::InGame: ImGui::Text("InGame"); break;
-				case LoginState::InGameCamping: ImGui::Text("InGameCamping"); break;
-				default: ImGui::Text(""); break;
+			case LoginState::SplashScreen: ImGui::Text("SplashScreen"); break;
+			case LoginState::Connect: ImGui::Text("Connect"); break;
+			case LoginState::ConnectConfirm: ImGui::Text("ConnectConfirm"); break;
+			case LoginState::ServerSelect: ImGui::Text("ServerSelect"); break;
+			case LoginState::ServerSelectConfirm: ImGui::Text("ServerSelectConfirm"); break;
+			case LoginState::ServerSelectKick: ImGui::Text("ServerSelectKick"); break;
+			case LoginState::ServerSelectDown: ImGui::Text("ServerSelectDown"); break;
+			case LoginState::CharacterSelect: ImGui::Text("CharacterSelect"); break;
+			case LoginState::InGame: ImGui::Text("InGame"); break;
+			case LoginState::InGameCamping: ImGui::Text("InGameCamping"); break;
+			default: ImGui::Text(""); break;
 			}
 
 			if (Login::current_window() != nullptr && Login::current_window()->GetXMLData() != nullptr)
@@ -1679,7 +1566,7 @@ static void ShowAutoLoginOverlay(bool* p_open)
 
 static void ShowServerList(bool* p_open)
 {
-	if (!g_pLoginClient )
+	if (!g_pLoginClient)
 		return;
 
 	if (ImGui::Begin("Server List", p_open, 0))
@@ -1719,6 +1606,7 @@ static void ShowServerList(bool* p_open)
 				ImGui::TableNextColumn();
 				ImGui::Text("%s", server->Expansion > 0 && server->Expansion <= NUM_EXPANSIONS ? szExpansions[server->Expansion - 1] : "");
 
+				ImGui::TableNextColumn();
 				ImGui::TableNextColumn();
 				if (server->TrueBoxStatus == 0)
 					ImGui::TextUnformatted("No");
